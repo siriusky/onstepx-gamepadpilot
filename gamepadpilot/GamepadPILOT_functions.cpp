@@ -514,67 +514,95 @@ void GamepadPILOT::handleSafetyStop(bool connectionLost) {
 // Input processing helpers (unlock sequence and button events)
 // ============================================================================
 
-// Handles the unlock sequence and returns whether the mount is currently unlocked.
-// When USE_UNLOCK_SEQUENCE == 0, this function always returns true.
+// Handle the unlock sequence and return whether the mount is currently unlocked.
+// When USE_UNLOCK_SEQUENCE == 0, the function always returns true.
+//
+// Sequence: hold DOWN (UNLOCK_HOLD_MS) -> release -> within UP_START_WINDOW_MS
+//           press and hold UP (UNLOCK_HOLD_MS) -> release UP -> unlocked.
+// Pressing anything else (LEFT/RIGHT/diagonals) resets the sequence.
 bool GamepadPILOT::handleUnlockSequence(uint8_t currentDpad) {
 #if USE_UNLOCK_SEQUENCE == 1
+    if (isUnlocked) return true;
 
-    if (!isUnlocked) {
-        // dpad values: up:1 ; down:2 ; right:4 ; left:8
-        if (currentDpad == 2) { // Holding DOWN
-            if (currentUnlockStep == UnlockStep::LOCKED) {
-                if (holdStartTime == 0) holdStartTime = millis();
-                if (millis() - holdStartTime >= UNLOCK_HOLD_MS) {
-                    currentUnlockStep = UnlockStep::WAIT_FOR_UP;
-                    holdStartTime = 0;
-                    waitForUpStartTime = 0; // Window starts only after DOWN is released
-                    ControllerPtr ctl = myControllers[0];
-                    if (ctl && ctl->isConnected()) ctl->playDualRumble(0, 100, 0x80, 0x40);
-                    VLF("MSG: Unlock Stage 1 complete. Now hold UP.");
-                }
-            }
-        } else if (currentDpad == 1) { // Holding UP
-            if (currentUnlockStep == UnlockStep::WAIT_FOR_UP) {
-                if (holdStartTime == 0) {
-                    // First UP press after DOWN release: check the 2s window.
-                    if (waitForUpStartTime == 0 ||
-                        (millis() - waitForUpStartTime) > 2000) {
-                        currentUnlockStep = UnlockStep::LOCKED;
-                        waitForUpStartTime = 0;
-                        VLF("MSG: Unlock sequence reset: UP started too late.");
-                    } else {
-                        holdStartTime = millis();
-                    }
-                }
+    // D-pad bit values: up:1, down:2, right:4, left:8
+    constexpr uint8_t  DPAD_NONE = 0;
+    constexpr uint8_t  DPAD_UP   = 1;
+    constexpr uint8_t  DPAD_DOWN = 2;
+    constexpr uint32_t UP_START_WINDOW_MS = 2000;  // max time from DOWN release to UP press
 
-                if (currentUnlockStep == UnlockStep::WAIT_FOR_UP && holdStartTime != 0) {
-                    if (millis() - holdStartTime >= UNLOCK_HOLD_MS) {
-                        isUnlocked = true;
-                        waitForUpStartTime = 0;
-                        VLF("MSG: GamepadPILOT UNLOCKED.");
-                        ControllerPtr ctl = myControllers[0];
-                        if (ctl && ctl->isConnected()) ctl->playDualRumble(0, 150, 0x80, 0x40);
-                    }
-                }
+    auto rumble = [this](uint16_t durationMs) {
+        ControllerPtr ctl = myControllers[0];
+        if (ctl && ctl->isConnected()) ctl->playDualRumble(0, durationMs, 0x80, 0x40);
+    };
+
+    auto resetSequence = [this]() {
+        currentUnlockStep = UnlockStep::LOCKED;
+        holdStartTime = 0;
+        waitForUpStartTime = 0;
+    };
+
+    switch (currentUnlockStep) {
+
+    // Stage 1: hold DOWN for UNLOCK_HOLD_MS.
+    case UnlockStep::LOCKED:
+        if (currentDpad == DPAD_DOWN) {
+            if (holdStartTime == 0) holdStartTime = millis();
+            if (millis() - holdStartTime >= UNLOCK_HOLD_MS) {
+                currentUnlockStep = UnlockStep::WAIT_FOR_UP;
+                holdStartTime = 0;
+                waitForUpStartTime = 0;  // UP window starts only after DOWN is released
+                rumble(100);
+                VLF("MSG: Unlock Stage 1 complete. Now hold UP.");
             }
-        } else if (currentDpad != 0) { // Pressed something else (Left/Right)
-            currentUnlockStep = UnlockStep::LOCKED;
+        } else if (currentDpad == DPAD_NONE) {
             holdStartTime = 0;
-            waitForUpStartTime = 0;
-        } else { // D-pad released
-            holdStartTime = 0;
-
-            if (currentUnlockStep == UnlockStep::WAIT_FOR_UP) {
-                if (waitForUpStartTime == 0) {
-                    // DOWN was just released; start the 2 second window.
-                    waitForUpStartTime = millis();
-                } else if ((millis() - waitForUpStartTime) > 2000) {
-                    currentUnlockStep = UnlockStep::LOCKED;
-                    waitForUpStartTime = 0;
-                    VLF("MSG: Unlock sequence reset: UP not started within 2s.");
-                }
-            }
+        } else if (currentDpad != DPAD_UP) {
+            resetSequence();             // LEFT/RIGHT/diagonal
         }
+        // UP alone is ignored in this stage.
+        break;
+
+    // Stage 2: release DOWN, then start holding UP within the window, hold for UNLOCK_HOLD_MS.
+    case UnlockStep::WAIT_FOR_UP:
+        if (currentDpad == DPAD_UP) {
+            if (holdStartTime == 0) {
+                // First UP press after DOWN release: check the window.
+                if (waitForUpStartTime == 0 ||
+                    millis() - waitForUpStartTime > UP_START_WINDOW_MS) {
+                    resetSequence();
+                    VLF("MSG: Unlock sequence reset: UP started too late.");
+                    break;
+                }
+                holdStartTime = millis();
+            }
+            if (millis() - holdStartTime >= UNLOCK_HOLD_MS) {
+                currentUnlockStep = UnlockStep::WAIT_FOR_RELEASE;
+                holdStartTime = 0;
+                rumble(150);
+                VLF("MSG: Unlock Stage 2 complete. Release UP.");
+            }
+        } else if (currentDpad == DPAD_NONE) {
+            holdStartTime = 0;
+            if (waitForUpStartTime == 0) {
+                waitForUpStartTime = millis();   // DOWN just released: start the window
+            } else if (millis() - waitForUpStartTime > UP_START_WINDOW_MS) {
+                resetSequence();
+                VLF("MSG: Unlock sequence reset: UP not started within 2s.");
+            }
+        } else if (currentDpad != DPAD_DOWN) {
+            resetSequence();             // LEFT/RIGHT/diagonal
+        }
+        // DOWN still held from stage 1 is ignored; the window starts on release.
+        break;
+
+    // Stage 3: release UP to unlock.
+    case UnlockStep::WAIT_FOR_RELEASE:
+        if (!(currentDpad & DPAD_UP)) {
+            isUnlocked = true;
+            waitForUpStartTime = 0;
+            VLF("MSG: GamepadPILOT UNLOCKED.");
+        }
+        break;
     }
 
     return isUnlocked;

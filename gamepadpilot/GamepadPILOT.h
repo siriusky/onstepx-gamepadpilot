@@ -134,7 +134,7 @@ private:
     bool isUnlocked = false;          // Unlock sequence completed
 
     // --- Unlock sequence state and connection safety ------------------------
-    enum class UnlockStep : uint8_t { LOCKED, WAIT_FOR_UP };
+    enum class UnlockStep : uint8_t { LOCKED, WAIT_FOR_UP, WAIT_FOR_RELEASE };
     UnlockStep currentUnlockStep = UnlockStep::LOCKED;  // Current step of unlock sequence
     uint32_t holdStartTime = 0;       // Timestamp when D-pad hold started
     uint32_t waitForUpStartTime = 0;  // DOWN-release timestamp for the UP window
