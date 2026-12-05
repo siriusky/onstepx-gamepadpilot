@@ -33,8 +33,8 @@ Local East-North-Up (ENU) axes, origin at the Earth's centre.
 1. Button held ≥ `SATELLITE_TRACKING_BUTTON_HOLD_TIME` (2.5 s): stick speeds are
    recorded, the mount still moves normally with the stick.
 2. Button released: session $t = 0$. The SIMPLE INTEGRATOR steers right away
-   (average recorded stick speed as baseline). The mount alt/az is sampled every
-   `SAMPLE_INTERVAL_MS` (500 ms) into a ring buffer (`MAX_SAMPLES = 600` = 5 min).
+   (average recorded stick speed as baseline). The mount alt/az is sampled on the
+   `FIT_INTERVAL_MS` cadence into a ring buffer.
 3. From about $t = 13$ s: two-point ORBIT FIT every `FIT_INTERVAL_MS` (1 s).
    As soon as a valid orbit exists, ORBIT STEERING takes over from the integrator.
 4. Tracking stops when the mount or the predicted orbit goes below alt 0.
@@ -58,10 +58,14 @@ times the elapsed time. Only one range satisfies this.
 - Needed: ≥ 3 samples and centre + `MIN_BASELINE_S` (6 s) ≤ now.
   → first orbit at about 5 + 4/2 + 6 = 13 s (if the satellite is above 15 deg).
 
-### ANCHOR B (now, raw)
-- A fresh sample is taken right before each fit, so B = current mount position.
-- No smoothing: the orbit passes exactly through B. Therefore a new orbit causes
-  no jump, and manual corrections made up to now are kept in the new orbit.
+### ANCHOR B (now, partial)
+- A fresh real sample is taken right before each fit.
+- The fit uses a B moved `PARTIAL_B_ALPHA` (default 0.10) from the running orbit
+  prediction at that time toward the real sample. `1.0` restores the old raw-B
+  behaviour (fit through the current mount position).
+- The fit still uses the real sample time. After an accepted fit, `manualOffset`
+  is re-referenced so the applied target stays continuous; the new orbit does not
+  necessarily pass through the raw newest sample.
 
 ### EARTH ROTATION
 $\Delta t = t_B - t_A$. The observer at $t_A$ is rotated into the frame of $t_B$ about $\mathbf{k}$ by
@@ -112,7 +116,7 @@ Stored as floats (prediction runs in float).
 - no usable anchor A / midpoint yet                    → skip
 - fit failed (no root, checks)                         → keep last orbit
 - $dev > $ `MAX_DEV_DEG`                                  → drop orbit (fallback)
-- accepted                                             → new orbit, `manualOffset = 0`
+- accepted                                             → new orbit, `manualOffset` re-referenced so the target is unchanged
 
 ## PREDICTION  $t \to$ line of sight (float, every control step)
 $$\begin{aligned}
@@ -185,9 +189,9 @@ out &= cmd + \text{manual stick} \times \mathrm{MANUAL\_GAIN}
 - Feedforward does almost all the work; the PI only removes the small remaining
   error between mount and orbit.
 - Manual corrections are integrated into `manualOffset`, so the PI does not pull
-  them back. Because the next accepted orbit passes through the current mount
-  position (anchor B), the correction then becomes part of the orbit and
-  `manualOffset` is reset to 0 without a jump.
+  them back. Because the next accepted orbit passes through the partial anchor B,
+  `manualOffset` is re-referenced after the fit so the applied target stays
+  continuous. It is not reset to zero unless `PARTIAL_B_ALPHA = 1.0` (old behaviour).
 - Switching to orbit mode resets the PI state (starts on the current error).
 
 ## TIMELINE (defaults)
