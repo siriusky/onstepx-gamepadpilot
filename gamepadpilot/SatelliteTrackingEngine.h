@@ -73,10 +73,6 @@
 #endif
 
 // --- Speed limit hold defaults --------------------------------------------------
-#ifndef SATELLITE_ORBIT_SPEED_LIMIT_FRACTION
-#define SATELLITE_ORBIT_SPEED_LIMIT_FRACTION 0.95f
-#endif
-
 #ifndef SATELLITE_ORBIT_SPEED_RELEASE_S
 #define SATELLITE_ORBIT_SPEED_RELEASE_S 3
 #endif
@@ -137,8 +133,8 @@
 //     now below MIN_ANCHOR_ALT_DEG: hold, keep last orbit
 //     failed / rejected fit: keep last orbit
 //     SPEED LIMIT HOLD: an axis in CATCH-UP (orbit mode) or commanded speed
-//       >= SPEED_LIMIT_FRACTION of max (simple mode) -> no orbit updates, samples
-//       flagged and excluded from fits; released SPEED_RELEASE_S after the last limit
+//       >= max slew speed (simple mode) -> no orbit updates, samples flagged and
+//       excluded from fits; released SPEED_RELEASE_S after the last limit
 //
 //   Orbit output: predict(t) -> target alt/az (+ optional alt/az rates) for any t of the pass
 //   (incl. Earth rotation). Math: SatelliteOrbitModel.h/.cpp
@@ -160,14 +156,15 @@
 //     speed = orbit axis rate (feedforward) + KP*err + KI*integral(err) + manual
 //     err   = orbit + manualOffset - mount (wrapped to +-pi)
 //     manualOffset integrates the manual correction (PI does not pull it back),
-//       reset to 0 when a new orbit is accepted
+//       re-referenced when a new orbit is accepted so the target stays continuous
 //     X = axis1 rate, Y = -axis2 rate (Y < 0 = up), integral frozen while clamped / catch-up
-//     CATCH-UP (per axis): requested speed (ff + PI) >= SPEED_LIMIT_FRACTION of max
+//     CATCH-UP (per axis): requested speed (ff + PI) >= max slew speed
 //       -> direction latched, axis runs at max speed in that direction (manual input
 //       ignored on that axis) until it reaches/passes its target and the target rate
 //       is below the limit again. The other axis keeps tracking its own target.
 //     FALLBACK: fit dev > MAX_DEV_DEG (e.g. plane turning) -> orbit dropped,
-//       simple integrator continues with the last speed, anchor A moved to the
+//       simple integrator continues from the orbit command before manual,
+//       anchor A moved to the
 //       failed midpoint; the next accepted fit returns to orbit steering
 //
 //   HORIZON STOP: orbit prediction or mount below alt 0
@@ -223,12 +220,17 @@ public:
             // An axis in catch-up runs at max speed: manual input ignored on that axis.
             if (catchDir[0] != 0) manualXNorm = 0.0f;
             if (catchDir[1] != 0) manualYNorm = 0.0f;
+
+            // While a speed hold is active, fits are blocked, so do not let the
+            // manual offset grow without a fit to absorb/re-reference it.
+            if (speedHold) manualXNorm = manualYNorm = 0.0f;
+
             float inv = (maxSlewSpeedRad > 0.0f) ? 1.0f / maxSlewSpeedRad : 0.0f;
             targetXNorm =  axCmd[0] * inv + manualXNorm;
             targetYNorm = -axCmd[1] * inv + manualYNorm;
 
             // Manual corrections move the reference too, so the PI does not pull them back.
-            // Reset to 0 when a new orbit is accepted.
+            // Re-referenced when a new orbit is accepted so the target stays continuous.
             manualOffset[0] +=  manualXNorm * maxSlewSpeedRad * dt;
             manualOffset[1] += -manualYNorm * maxSlewSpeedRad * dt;
         } else
@@ -254,11 +256,10 @@ public:
         }
 
         #if SATELLITE_ORBIT_ENABLE == 1
-        // Speed limit (simple mode): commanded speed (before clamping) at the limit on any axis.
+        // Speed limit (simple mode): commanded speed (before clamping) at max on any axis.
         // Sticky until the next control step evaluates it. Orbit mode uses the catch-up state.
         if (!steering &&
-            (fabsf(targetXNorm) >= SATELLITE_ORBIT_SPEED_LIMIT_FRACTION ||
-             fabsf(targetYNorm) >= SATELLITE_ORBIT_SPEED_LIMIT_FRACTION)) mountAtLimit = true;
+            (fabsf(targetXNorm) >= 1.0f || fabsf(targetYNorm) >= 1.0f)) mountAtLimit = true;
         axClamped[0] = fabsf(targetXNorm) > 1.0f;   // per-axis anti-windup
         axClamped[1] = fabsf(targetYNorm) > 1.0f;
         #endif
@@ -346,7 +347,8 @@ public:
             equatorial = (mountType == GEM || mountType == FORK);
             cachedPos = readPosition();
             referenceAxis2 = cachedPos.a2;                 // record current axis2 angle
-            referenceCos2 = fabsf(cosf(referenceAxis2));
+            float c2 = fabsf(cosf(referenceAxis2));
+            referenceCos2 = (c2 > MIN_COS2) ? c2 : MIN_COS2;
             cachedCos2 = referenceCos2;
             lastOutXNorm = trackingRateX;
             lastOutYNorm = trackingRateY;
@@ -480,7 +482,7 @@ private:
     // cos(axis2) correction and PI)
     Coordinate cachedPos;
     float cachedCos2 = 1.0f;
-    float lastOutXNorm = 0.0f;     // last normalized output (for fallback to simple mode)
+    float lastOutXNorm = 0.0f;     // last normalized output (stats/debug)
     float lastOutYNorm = 0.0f;
 
     // =====================================================================
@@ -489,7 +491,7 @@ private:
     // Mount position with alt/az (.a/.z) AND HA/Dec (.h/.d) filled on every mount type.
     //   ALTAZ: getPosition() (CR_MOUNT_EQU) converts horToEqu -> h/d also valid.
     //   eq + TOPOCENTRIC: the refraction step (equToHor, refrac, horToEqu) leaves
-    //   a/z filled (refracted, matching h/d) at no extra cost.
+    //   a/z filled at no extra cost.
     //   eq + OBSERVED_PLACE: no refraction step -> request the horizon coordinates.
     Coordinate readPosition() const {
         #if MOUNT_COORDS == OBSERVED_PLACE
@@ -502,7 +504,7 @@ private:
     bool controlStep(float maxSlewSpeedRad, bool orbitSteerAllowed) {
         cachedPos = readPosition();                    // the only getPosition per control step
         float c2 = fabsf(cosf(cachedPos.a2));
-        cachedCos2 = (c2 > 0.01f) ? c2 : 0.01f;        // avoid division by ~0 near the pole
+        cachedCos2 = (c2 > MIN_COS2) ? c2 : MIN_COS2;  // avoid division by ~0 near the pole
 
         #if SATELLITE_ORBIT_ENABLE == 1
         uint32_t now = millis();
@@ -543,7 +545,7 @@ private:
         // Mode selection: orbit steering as soon as a valid orbit exists (ALTAZ only).
         // A rejected fit resets the orbit (predValid false) -> simple integrator.
         bool wantSteer = SATELLITE_ORBIT_STEER_ENABLE == 1 && orbitSteerAllowed && predValid;
-        if (wantSteer != steering) switchMode(wantSteer, tNow);
+        if (wantSteer != steering) switchMode(wantSteer, tNow, maxSlewSpeedRad);
 
         if (steering) piStep(maxSlewSpeedRad, now);
 
@@ -884,7 +886,7 @@ private:
 
     // =====================================================================
     // Speed limit hold
-    //   Trigger MOUNT (simple mode): commanded speed >= SPEED_LIMIT_FRACTION of max on any axis
+    //   Trigger MOUNT (simple mode): commanded speed >= max slew speed on any axis
     //   Trigger CATCHUP (orbit mode): any axis in catch-up (see updateCatchup())
     //   Hold: no orbit updates, samples flagged 'limited' (excluded from fits).
     //   Release: no trigger for SPEED_RELEASE_S.
@@ -937,6 +939,7 @@ private:
     float axInteg[2]  = {0, 0};       // rad/s, I term
     float axCmd[2]    = {0, 0};       // rad/s, commanded axis rate (ff + PI or catch-up)
     float manualOffset[2] = {0, 0};   // rad
+    static constexpr float MIN_COS2 = 0.01f;   // clamp for reference/cached cos(axis2)
     bool  axClamped[2] = {false, false};   // last output of the axis hit the clamp (anti-windup)
     int8_t catchDir[2] = {0, 0};      // 0 = tracking, +1/-1 = catch-up at max speed
     uint32_t lastPiMs = 0;
@@ -993,12 +996,12 @@ private:
     }
 
     // Per-axis catch-up state (orbit mode). Uses only cached values.
-    //   enter: requested speed >= SPEED_LIMIT_FRACTION of max -> latch its direction
+    //   enter: requested speed >= max slew speed -> latch its direction
     //   exit : axis reached / passed its target (wrapped error crossed 0, |err| < 90 deg
     //          so a lag beyond 180 deg cannot end it) and the target rate is reachable again
     // The command only depends on catchDir, so the direction never flips during catch-up.
     void updateCatchup(float maxSlewSpeedRad, float tNow) {
-        float lim = SATELLITE_ORBIT_SPEED_LIMIT_FRACTION * maxSlewSpeedRad;
+        float lim = maxSlewSpeedRad;
         for (int i = 0; i < 2; i++) {
             if (catchDir[i] == 0) {
                 float req = requestedRate(i);
@@ -1026,14 +1029,22 @@ private:
     }
 
     // Switch between simple integrator and orbit steering
-    void switchMode(bool toOrbit, float tNow) {
+    void switchMode(bool toOrbit, float tNow, float maxSlewSpeedRad) {
         steering = toOrbit;
         if (toOrbit) {
             resetSteeringState();   // PI starts on the current error
         } else {
-            // Fallback: simple integrator continues with the last commanded speed
-            trackingRateX = lastOutXNorm * cachedCos2 / referenceCos2;
-            trackingRateY = lastOutYNorm;
+            // Fallback: seed the simple baseline from the orbit command before
+            // manual input. The simple branch adds manualRate once again, so using
+            // lastOut here would count the manual correction twice.
+            if (maxSlewSpeedRad > 0.0f) {
+                const float inv = 1.0f / maxSlewSpeedRad;
+                trackingRateX = axCmd[0] * inv * cachedCos2 / referenceCos2;
+                trackingRateY = axCmd[1] * inv;
+            } else {
+                trackingRateX = 0.0f;
+                trackingRateY = 0.0f;
+            }
         }
         #if SATELLITE_ORBIT_DEBUG == 1
         char buf[80];

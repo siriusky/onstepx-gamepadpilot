@@ -112,14 +112,13 @@ static const float DPAD_SPEED_MULTIPLIERS[] = {0.03f, 0.2f, 1.0f};  // 0.03f, 0.
 #define SATELLITE_ORBIT_FIT_INTERVAL_MS 500   // 500, recalculate orbit and take a sample every x ms. Keep short enough for >=3 anchor A samples in ANCHOR_A_WINDOW_S.
 // Two-point fit: circular orbit through anchor A (old, smoothed) and a partial anchor B (newest mount position, smoothed)
 #define SATELLITE_ORBIT_DISCARD_START_S 5      // 5,    ignore the first x seconds of tracking for anchor A (least accurate)
-#define SATELLITE_ORBIT_MIN_ANCHOR_ALT_DEG 15  // 15,   anchors only above this elevation; below it the last orbit is kept
+#define SATELLITE_ORBIT_MIN_ANCHOR_ALT_DEG 10  // 10,   anchors only above this elevation; below it the last orbit is kept
 #define SATELLITE_ORBIT_MIN_BASELINE_S 6       // 6,    min. seconds between anchor A centre and now; first orbit ~ DISCARD + A_WINDOW/2 + this
 #define SATELLITE_ORBIT_MAX_BASELINE_S 60      // 60,   max. seconds between anchors; anchor A moves forward on long passes. Longer baseline increases memory usage.
 #define SATELLITE_ORBIT_ANCHOR_A_WINDOW_S 4    // 4,    anchor A: quadratic smoothing over x seconds (centred)
 #define SATELLITE_ORBIT_PARTIAL_B_ALPHA 0.10f  // 0.10f, anchor B moves this fraction from the running orbit prediction toward the newest mount sample. Coupled with SATELLITE_ORBIT_FIT_INTERVAL_MS.
 #define SATELLITE_ORBIT_MAX_DEV_DEG 0.25f      // 0.25f,    orbit misses the sample halfway between the anchors by more than x deg -> back to simple tracking, new orbit with shorter baseline
 // Speed limit hold: no orbit updates while an axis is (or the orbit would need to be) at max slew speed
-#define SATELLITE_ORBIT_SPEED_LIMIT_FRACTION 0.95f // 0.95f,    limit = fraction of the current max slew speed (commanded speed or orbit alt/az rate)
 #define SATELLITE_ORBIT_SPEED_RELEASE_S 3      // 3,    release the hold x seconds after the last limit detection
 // Orbit steering: orbit rates (feedforward) + PI on the position error
 #define SATELLITE_ORBIT_STEER_ENABLE 1         // 1,    The orbit model steers the mount and takes over from the simple integrator once an orbit exists, 0 = observe only
