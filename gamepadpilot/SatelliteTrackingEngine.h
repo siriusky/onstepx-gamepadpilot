@@ -29,10 +29,6 @@
 #define SATELLITE_ORBIT_ENABLE 1
 #endif
 
-#ifndef SATELLITE_ORBIT_SAMPLE_INTERVAL_MS
-#define SATELLITE_ORBIT_SAMPLE_INTERVAL_MS 500
-#endif
-
 #ifndef SATELLITE_ORBIT_FIT_INTERVAL_MS
 #define SATELLITE_ORBIT_FIT_INTERVAL_MS 1000
 #endif
@@ -129,7 +125,7 @@
 //     -> targetSpeed (rad/s) per axis
 //
 //   ORBIT MODEL (two-point fit, every FIT_INTERVAL_MS):
-//     mount alt/az sampled every SAMPLE_INTERVAL_MS from t = 0, and right before each fit
+//     mount alt/az sampled on the FIT_INTERVAL_MS cadence from t = 0, right before each fit
 //     anchor A: quadratic smoothing over ANCHOR_A_WINDOW_S, first clean window
 //               >= DISCARD_START_S and >= MIN_ANCHOR_ALT_DEG, max MAX_BASELINE_S old
 //     anchor B: newest raw mount sample, moved only PARTIAL_B_ALPHA of the way
@@ -360,7 +356,7 @@ public:
             sessionStartMillis = millis();
             trajectorySampleCount = 0;
             trajectoryRingIndex = 0;
-            lastSampleMs = sessionStartMillis - SATELLITE_ORBIT_SAMPLE_INTERVAL_MS; // sample immediately
+            lastSampleMs = sessionStartMillis - SATELLITE_ORBIT_FIT_INTERVAL_MS; // sample immediately
             lastFitMs = sessionStartMillis;
             orbitModel.reset();
             candidateModel.reset();
@@ -538,9 +534,9 @@ private:
         mountAtLimit = false;                          // re-armed for the next ticks
 
         // Sampling and orbit fit (may accept a new orbit -> manual offset reset).
-        // Also sample right before a fit, so the newest sample (the point the new orbit
-        // passes through) is the current position and recent manual corrections are kept.
-        if (now - lastSampleMs >= SATELLITE_ORBIT_SAMPLE_INTERVAL_MS || fitDue(now))
+        // Samples use the fit cadence; the fit-due test also forces a fresh sample before
+        // the fit, so the newest sample is the current position. One sample per tick.
+        if (now - lastSampleMs >= SATELLITE_ORBIT_FIT_INTERVAL_MS || fitDue(now))
             sampleTrajectory(now);
         updateOrbitFit(now);
 
@@ -603,11 +599,9 @@ private:
 
     // Ring buffer, oldest overwritten when full. Sized for the oldest sample a fit can
     // still use: anchor A window centre is at most MAX_BASELINE_S before now
-    // (window start: MAX_BASELINE_S + ANCHOR_A_WINDOW_S/2). Samples per second: the regular
-    // samples (SAMPLE_INTERVAL_MS) + one extra sample right before each fit
-    // (FIT_INTERVAL_MS). Rounded up to whole seconds + margin.
+    // (window start: MAX_BASELINE_S + ANCHOR_A_WINDOW_S/2).
+    // Samples use the fit cadence; fit-forced samples use the same cadence.
     static constexpr size_t TRAJECTORY_SAMPLES_PER_S =
-        (1000UL + SATELLITE_ORBIT_SAMPLE_INTERVAL_MS - 1) / SATELLITE_ORBIT_SAMPLE_INTERVAL_MS +
         (1000UL + SATELLITE_ORBIT_FIT_INTERVAL_MS - 1) / SATELLITE_ORBIT_FIT_INTERVAL_MS;
     static constexpr size_t TRAJECTORY_MAX_SAMPLES =
         (SATELLITE_ORBIT_MAX_BASELINE_S + SATELLITE_ORBIT_ANCHOR_A_WINDOW_S) * TRAJECTORY_SAMPLES_PER_S + 4;
@@ -618,10 +612,10 @@ private:
     uint32_t sessionStartMillis = 0;
 
     // Anchor A window buffer (heap block, not on the task stack).
-    // +1 per sample taken right before a fit (max one extra per second).
+    // Samples use the fit cadence; margin covers window edges.
     static constexpr size_t ANCHOR_A_MAX_SAMPLES =
-        (SATELLITE_ORBIT_ANCHOR_A_WINDOW_S * 1000UL) / SATELLITE_ORBIT_SAMPLE_INTERVAL_MS +
-        SATELLITE_ORBIT_ANCHOR_A_WINDOW_S + 2;
+        (SATELLITE_ORBIT_ANCHOR_A_WINDOW_S * 1000UL + SATELLITE_ORBIT_FIT_INTERVAL_MS - 1) /
+            SATELLITE_ORBIT_FIT_INTERVAL_MS + 4;
     OrbitSample* anchorAWindow = nullptr;   // ANCHOR_A_MAX_SAMPLES entries in the heap block
     OrbitSample anchorB;                 // fit anchor B (real or partial, at "now")
     OrbitSample midSample;               // quality check sample halfway between A and B
@@ -646,7 +640,7 @@ private:
         bool  hasClosestInfo = false;        // true once there is a valid closest pass
     #endif
 
-    // Sample the current alt/az (caller checks SATELLITE_ORBIT_SAMPLE_INTERVAL_MS)
+    // Sample the current alt/az (caller checks SATELLITE_ORBIT_FIT_INTERVAL_MS)
     void sampleTrajectory(uint32_t now) {
         lastSampleMs = now;
 
