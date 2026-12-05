@@ -104,7 +104,7 @@ If the mount ended up outside a limit, release the sticks and D-pad to get a sho
 
 ### Satellite tracking
 
-1. Follow the satellite with the stick (ideally once it's above ~15°).
+1. Follow the satellite with the stick (ideally once it's above ~10°).
 2. Keep following and hold the **left trigger** for 2.5 s.
 3. Release. The mount now tracks on its own.
 4. Correct gently with the stick if needed. Press the trigger again to stop.  

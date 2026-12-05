@@ -106,7 +106,7 @@ Stored as floats (prediction runs in float).
   new orbit (chord distance ~ angle, 1× predict).
 - $dev > $ `MAX_DEV_DEG` (0.25 deg): the track is not this circular orbit (wrong anchor,
   turning plane/aircraft, systematic error over a long baseline):
-    - orbit dropped, SIMPLE INTEGRATOR continues with the last commanded speed,
+    - orbit dropped, SIMPLE INTEGRATOR continues from the orbit command before manual input,
     - anchor A may not start before that midpoint for the next fits
       (shorter, fresher baseline). The next accepted fit returns to orbit steering.
 
@@ -158,13 +158,13 @@ Manual stick correction runs every tick.
 All mount limit errors are detected with limits.isError() and movement is stopped.
 
 ### Catch-up (per axis)
-- Requested speed (ff + PI) ≥ `SPEED_LIMIT_FRACTION` (0.95) of max slew speed:
-  direction is latched, the axis runs at max speed (manual input ignored on this
-  axis) until it reaches/passes its target and the target rate is below the
-  limit again. The other axis keeps tracking normally.
+- Requested speed (ff + PI) ≥ max slew speed: direction is latched, the axis runs
+  at max speed (manual input ignored on this axis) until it reaches/passes its
+  target and the target rate is below max again. The other axis keeps tracking
+  normally.
 
 ### Speed limit hold
-- Trigger: an axis in catch-up (orbit mode) or commanded speed ≥ 0.95 of max
+- Trigger: an axis in catch-up (orbit mode) or commanded speed ≥ max slew speed
   (simple mode). During the hold: no orbit updates, samples flagged `'limited'` and
   excluded from fits (the mount lags the satellite there).
 - Released `SPEED_RELEASE_S` (3 s) after the last trigger.
@@ -222,5 +222,5 @@ out &= cmd + \text{manual stick} \times \mathrm{MANUAL\_GAIN}
 ## KNOWN LIMITS
 - Circular orbit only; eccentric orbits show up as growing deviation on long
   baselines.
-- Low elevations (< 15 deg) are not used for fits (highest manual movement error).
+- Low elevations (< 10 deg) are not used for fits (highest manual movement error).
 - Very high orbits (low angular rate) need a long baseline to be well determined.
