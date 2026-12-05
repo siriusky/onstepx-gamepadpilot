@@ -111,12 +111,13 @@ static const float DPAD_SPEED_MULTIPLIERS[] = {0.03f, 0.2f, 1.0f};  // 0.03f, 0.
 #define SATELLITE_ORBIT_ENABLE 1               // 1,    Calculate orbit from record coordinates and fit orbit. Needed for Satellite Stats and orbit following
 #define SATELLITE_ORBIT_SAMPLE_INTERVAL_MS 500 // 500,  coordinate sample interval. Low RAM (original ESP32 + WiFi): 1000 uses less memory
 #define SATELLITE_ORBIT_FIT_INTERVAL_MS 1000   // 1000, recalculate orbit every x ms
-// Two-point fit: circular orbit through anchor A (old, smoothed) and anchor B (current mount position)
+// Two-point fit: circular orbit through anchor A (old, smoothed) and a partial anchor B (newest mount position, smoothed)
 #define SATELLITE_ORBIT_DISCARD_START_S 5      // 5,    ignore the first x seconds of tracking for anchor A (least accurate)
 #define SATELLITE_ORBIT_MIN_ANCHOR_ALT_DEG 15  // 15,   anchors only above this elevation; below it the last orbit is kept
 #define SATELLITE_ORBIT_MIN_BASELINE_S 6       // 6,    min. seconds between anchor A centre and now; first orbit ~ DISCARD + A_WINDOW/2 + this
 #define SATELLITE_ORBIT_MAX_BASELINE_S 60      // 60,   max. seconds between anchors; anchor A moves forward on long passes. Longer baseline increases memory usage.
 #define SATELLITE_ORBIT_ANCHOR_A_WINDOW_S 4    // 4,    anchor A: quadratic smoothing over x seconds (centred)
+#define SATELLITE_ORBIT_PARTIAL_B_ALPHA 0.20f  // 0.20f, anchor B moves this fraction from the running orbit prediction toward the newest mount sample. Coupled with SATELLITE_ORBIT_FIT_INTERVAL_MS.
 #define SATELLITE_ORBIT_MAX_DEV_DEG 0.25f      // 0.25f,    orbit misses the sample halfway between the anchors by more than x deg -> back to simple tracking, new orbit with shorter baseline
 // Speed limit hold: no orbit updates while an axis is (or the orbit would need to be) at max slew speed
 #define SATELLITE_ORBIT_SPEED_LIMIT_FRACTION 0.95f // 0.95f,    limit = fraction of the current max slew speed (commanded speed or orbit alt/az rate)
@@ -125,8 +126,6 @@ static const float DPAD_SPEED_MULTIPLIERS[] = {0.03f, 0.2f, 1.0f};  // 0.03f, 0.
 #define SATELLITE_ORBIT_STEER_ENABLE 1         // 1,    The orbit model steers the mount and takes over from the simple integrator once an orbit exists, 0 = observe only
 #define SATELLITE_ORBIT_KP 1.0f                // 1.0f, 1/s: error correction rate (1.0 -> error halves in ~0.7 s)
 #define SATELLITE_ORBIT_KI 0.05f               // 0.05f,    1/s^2: removes constant offsets
-
-#define SATELLITE_ORBIT_DEBUG 0                // 0,    1 = print orbit fit results and extrapolation error
 
 //=============================================================================================================================
 // Performance settings
@@ -141,6 +140,7 @@ static const float DPAD_SPEED_MULTIPLIERS[] = {0.03f, 0.2f, 1.0f};  // 0.03f, 0.
 #define RAW_DEBUG_MODE 0                   // 0,    Shows all bluepad32 raw values in serial monitor. All other functions are turned off
 #define RAW_DEBUG_PRINT_INTERVAL 250       // 250,  in ms
 #define AXIS_STATE_DEBUG 0                 // 0,    Shows frequency and slew status for both axes
+#define SATELLITE_ORBIT_DEBUG 0            // 0,    1 = print orbit fit results and extrapolation error
 #define PLOTTER_DEBUG 0                    // 0,    Enables output formatted for the Arduino Serial Plotter
 #define PLOTTER_DEBUG_PRINT_INTERVAL 100   // 100,  minimum ms between plotter lines (0 = every send tick)
 #define VERBOSE_SYSTEM_STATS 0             // 0,    Shows system stats while running the regular tasks. 

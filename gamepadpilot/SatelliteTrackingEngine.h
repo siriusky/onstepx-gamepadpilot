@@ -62,6 +62,13 @@
 #define SATELLITE_ORBIT_ANCHOR_A_WINDOW_S 4
 #endif
 
+// Partial anchor B: each new fit uses a B that is this fraction of the way from the
+// running orbit's prediction at "now" toward the newest mount sample.  1.0 = old
+// behaviour (fit through the raw newest sample); 0.1 = smooth follow.
+#ifndef SATELLITE_ORBIT_PARTIAL_B_ALPHA
+#define SATELLITE_ORBIT_PARTIAL_B_ALPHA 0.10f
+#endif
+
 // Quality / fallback: if the new orbit misses the sample halfway between the anchors
 // by more than this (deg, absolute), the orbit is dropped (-> simple integrator) and
 // anchor A moves forward to that midpoint for the next fit.
@@ -125,9 +132,10 @@
 //     mount alt/az sampled every SAMPLE_INTERVAL_MS from t = 0, and right before each fit
 //     anchor A: quadratic smoothing over ANCHOR_A_WINDOW_S, first clean window
 //               >= DISCARD_START_S and >= MIN_ANCHOR_ALT_DEG, max MAX_BASELINE_S old
-//     anchor B: newest raw sample = current mount position
+//     anchor B: newest raw mount sample, moved only PARTIAL_B_ALPHA of the way
+//               toward the running orbit prediction at now (1.0 = old raw-B behavior)
 //     arc A->B must match Kepler speed -> orbit, passes exactly through B
-//       -> no jump on a new orbit, manual corrections are kept
+//       manualOffset is re-referenced so the applied target stays continuous
 //     first orbit: A centre + MIN_BASELINE_S (default ~t = 18 s)
 //     quality: orbit vs. the sample halfway between A and B, > MAX_DEV_DEG -> FALLBACK
 //     now below MIN_ANCHOR_ALT_DEG: hold, keep last orbit
@@ -615,13 +623,15 @@ private:
         (SATELLITE_ORBIT_ANCHOR_A_WINDOW_S * 1000UL) / SATELLITE_ORBIT_SAMPLE_INTERVAL_MS +
         SATELLITE_ORBIT_ANCHOR_A_WINDOW_S + 2;
     OrbitSample* anchorAWindow = nullptr;   // ANCHOR_A_MAX_SAMPLES entries in the heap block
-    OrbitSample anchorB;                 // newest raw sample ("now")
+    OrbitSample anchorB;                 // fit anchor B (real or partial, at "now")
     OrbitSample midSample;               // quality check sample halfway between A and B
 
     static_assert(SATELLITE_ORBIT_MAX_BASELINE_S > SATELLITE_ORBIT_MIN_BASELINE_S,
                   "SATELLITE_ORBIT_MAX_BASELINE_S must be larger than SATELLITE_ORBIT_MIN_BASELINE_S");
     static_assert(SATELLITE_ORBIT_ANCHOR_A_WINDOW_S >= 2,
                   "SATELLITE_ORBIT_ANCHOR_A_WINDOW_S must be at least 2 s");
+    static_assert(SATELLITE_ORBIT_PARTIAL_B_ALPHA >= 0.0f && SATELLITE_ORBIT_PARTIAL_B_ALPHA <= 1.0f,
+                  "SATELLITE_ORBIT_PARTIAL_B_ALPHA must be 0.0 .. 1.0");
 
     SatelliteOrbitModel orbitModel;      // last accepted fit (kept when a new fit fails)
     SatelliteOrbitModel candidateModel;  // scratch model for the current fit attempt
@@ -754,21 +764,22 @@ private:
     // Orbit fitting
     // =====================================================================
     // True if updateOrbitFit() will attempt a fit at time 'now'
-    // (also used to take a fresh sample right before the fit = anchor B)
+    // (also used to take a fresh real sample right before the fit)
     bool fitDue(uint32_t now) const {
         return (now - sessionStartMillis) >=
                    (SATELLITE_ORBIT_DISCARD_START_S + SATELLITE_ORBIT_MIN_BASELINE_S) * 1000UL &&
                (now - lastFitMs) >= SATELLITE_ORBIT_FIT_INTERVAL_MS;
     }
 
-    // Periodic two-point orbit fit (anchor A smoothed, anchor B = newest raw sample).
+    // Periodic two-point orbit fit (anchor A smoothed, anchor B = newest raw sample,
+    // optionally blended PARTIAL_B_ALPHA toward the running orbit prediction).
     //   - hold (keep last orbit): speed limit active, newest sample 'limited',
     //     or newest sample below MIN_ANCHOR_ALT_DEG
     //   - quality: orbit vs. the stored sample halfway between A and B,
     //     > MAX_DEV_DEG -> orbit dropped (simple integrator), anchor A moved forward
     //   - failed fit (no root etc.): last orbit kept
-    //   - accepted: orbit passes through the current mount position -> manual offset
-    //     reset without jump, fallback cleared
+    //   - accepted: orbit passes through partial B; manual offset is re-referenced so
+    //     the target stays continuous; fallback cleared
     void updateOrbitFit(uint32_t now) {
         if (!fitDue(now)) return;
         lastFitMs = now;
@@ -789,7 +800,29 @@ private:
 
         size_t nA = selectAnchorA(newest.timeMs);
         if (nA < 3) return;                           // no usable anchor A yet
-        copySample(newestIdx, anchorB);
+
+        // Anchor B: the real newest mount sample, optionally moved only part of the
+        // way toward the running orbit's prediction at this time. The fit still uses
+        // the real sample time, so B remains a coherent observation point.
+        OrbitSample realB;
+        copySample(newestIdx, realB);
+        anchorB = realB;
+
+        bool haveOldOrbit = orbitModel.isValid() && predValid;
+        if (haveOldOrbit) {
+            float oldAlt, oldAz;
+            if (orbitModel.predict(realB.t, oldAlt, oldAz)) {
+                const float alpha = SATELLITE_ORBIT_PARTIAL_B_ALPHA;
+                float azDelta = wrapPi(realB.az - oldAz);
+                anchorB.t   = realB.t;
+                anchorB.alt = oldAlt + alpha * (realB.alt - oldAlt);
+                anchorB.az  = wrapPi(oldAz + alpha * azDelta);
+                float ca = cosf(anchorB.alt);
+                anchorB.dx = ca * sinf(anchorB.az);
+                anchorB.dy = ca * cosf(anchorB.az);
+                anchorB.dz = sinf(anchorB.alt);
+            }
+        }
 
         // Quality check sample: halfway between anchor A centre and B
         float tA  = 0.5f * (anchorAWindow[0].t + anchorAWindow[nA - 1].t);
@@ -822,12 +855,32 @@ private:
         }
 
         if (ok) {
-            orbitModel = candidateModel;
-            // New orbit passes through the current mount position (anchor B, sampled this
-            // control step) -> manual corrections are contained, error is ~0 now.
-            // axErr was computed from the old orbit + offset: clear it for this
-            // step's PI instead of a second predict().
-            for (int i = 0; i < 2; i++) manualOffset[i] = axErr[i] = 0.0f;
+            if (!haveOldOrbit) {
+                // First usable orbit: start clean, as before.
+                orbitModel = candidateModel;
+                for (int i = 0; i < 2; i++) manualOffset[i] = axErr[i] = 0.0f;
+            } else if (SATELLITE_ORBIT_PARTIAL_B_ALPHA >= 1.0f) {
+                // alpha = 1.0 is the old full-B behaviour: fit through the current
+                // mount position and clear the offset/error for this step.
+                orbitModel = candidateModel;
+                for (int i = 0; i < 2; i++) manualOffset[i] = axErr[i] = 0.0f;
+            } else {
+                // The new orbit passes through the partial B. Re-reference the manual
+                // offset so the applied target is unchanged at this control step.
+                // axErr and axInteg stay valid because the target did not move.
+                float oldTarget0 = wrapPi(axTarget[0] + manualOffset[0]);
+                float oldTarget1 = axTarget[1] + manualOffset[1];
+
+                OrbitAxisFrame f = equatorial ? OrbitAxisFrame::EQUATORIAL
+                                              : OrbitAxisFrame::ALTAZ;
+                float candAlt, candAx1, candAx2;
+                if (candidateModel.predictAxes(tNow, f, candAlt, candAx1, candAx2)) {
+                    manualOffset[0] = wrapPi(oldTarget0 - candAx1);
+                    manualOffset[1] = oldTarget1 - candAx2;
+                    orbitModel = candidateModel;
+                }
+                (void)candAlt;
+            }
         }
 
         #if SATELLITE_ORBIT_DEBUG == 1
