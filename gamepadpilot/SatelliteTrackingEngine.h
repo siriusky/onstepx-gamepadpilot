@@ -1040,7 +1040,7 @@ private:
             if (maxSlewSpeedRad > 0.0f) {
                 const float inv = 1.0f / maxSlewSpeedRad;
                 trackingRateX = axCmd[0] * inv * cachedCos2 / referenceCos2;
-                trackingRateY = axCmd[1] * inv;
+                trackingRateY = -axCmd[1] * inv;
             } else {
                 trackingRateX = 0.0f;
                 trackingRateY = 0.0f;
