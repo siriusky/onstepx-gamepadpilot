@@ -29,10 +29,6 @@
 #define SATELLITE_ORBIT_ENABLE 1
 #endif
 
-#ifndef SATELLITE_ORBIT_SAMPLE_INTERVAL_MS
-#define SATELLITE_ORBIT_SAMPLE_INTERVAL_MS 500
-#endif
-
 #ifndef SATELLITE_ORBIT_FIT_INTERVAL_MS
 #define SATELLITE_ORBIT_FIT_INTERVAL_MS 1000
 #endif
@@ -62,6 +58,13 @@
 #define SATELLITE_ORBIT_ANCHOR_A_WINDOW_S 4
 #endif
 
+// Partial anchor B: each new fit uses a B that is this fraction of the way from the
+// running orbit's prediction at "now" toward the newest mount sample.  
+// 1.0 = fit through raw new sample; 0.1 = smoothed orbit adjustment
+#ifndef SATELLITE_ORBIT_PARTIAL_B_ALPHA
+#define SATELLITE_ORBIT_PARTIAL_B_ALPHA 0.10f
+#endif
+
 // Quality / fallback: if the new orbit misses the sample halfway between the anchors
 // by more than this (deg, absolute), the orbit is dropped (-> simple integrator) and
 // anchor A moves forward to that midpoint for the next fit.
@@ -70,10 +73,6 @@
 #endif
 
 // --- Speed limit hold defaults --------------------------------------------------
-#ifndef SATELLITE_ORBIT_SPEED_LIMIT_FRACTION
-#define SATELLITE_ORBIT_SPEED_LIMIT_FRACTION 0.95f
-#endif
-
 #ifndef SATELLITE_ORBIT_SPEED_RELEASE_S
 #define SATELLITE_ORBIT_SPEED_RELEASE_S 3
 #endif
@@ -122,19 +121,20 @@
 //     -> targetSpeed (rad/s) per axis
 //
 //   ORBIT MODEL (two-point fit, every FIT_INTERVAL_MS):
-//     mount alt/az sampled every SAMPLE_INTERVAL_MS from t = 0, and right before each fit
+//     mount alt/az sampled on the FIT_INTERVAL_MS cadence from t = 0, right before each fit
 //     anchor A: quadratic smoothing over ANCHOR_A_WINDOW_S, first clean window
 //               >= DISCARD_START_S and >= MIN_ANCHOR_ALT_DEG, max MAX_BASELINE_S old
-//     anchor B: newest raw sample = current mount position
+//     anchor B: newest raw mount sample, moved only PARTIAL_B_ALPHA of the way
+//               toward the running orbit prediction at now
 //     arc A->B must match Kepler speed -> orbit, passes exactly through B
-//       -> no jump on a new orbit, manual corrections are kept
+//       manualOffset is re-referenced so the applied target stays continuous
 //     first orbit: A centre + MIN_BASELINE_S (default ~t = 18 s)
 //     quality: orbit vs. the sample halfway between A and B, > MAX_DEV_DEG -> FALLBACK
 //     now below MIN_ANCHOR_ALT_DEG: hold, keep last orbit
 //     failed / rejected fit: keep last orbit
 //     SPEED LIMIT HOLD: an axis in CATCH-UP (orbit mode) or commanded speed
-//       >= SPEED_LIMIT_FRACTION of max (simple mode) -> no orbit updates, samples
-//       flagged and excluded from fits; released SPEED_RELEASE_S after the last limit
+//       >= max slew speed (simple mode) -> no orbit updates, samples flagged and
+//       excluded from fits; released SPEED_RELEASE_S after the last limit
 //
 //   Orbit output: predict(t) -> target alt/az (+ optional alt/az rates) for any t of the pass
 //   (incl. Earth rotation). Math: SatelliteOrbitModel.h/.cpp
@@ -156,14 +156,15 @@
 //     speed = orbit axis rate (feedforward) + KP*err + KI*integral(err) + manual
 //     err   = orbit + manualOffset - mount (wrapped to +-pi)
 //     manualOffset integrates the manual correction (PI does not pull it back),
-//       reset to 0 when a new orbit is accepted
+//       re-referenced when a new orbit is accepted so the target stays continuous
 //     X = axis1 rate, Y = -axis2 rate (Y < 0 = up), integral frozen while clamped / catch-up
-//     CATCH-UP (per axis): requested speed (ff + PI) >= SPEED_LIMIT_FRACTION of max
+//     CATCH-UP (per axis): requested speed (ff + PI) >= max slew speed
 //       -> direction latched, axis runs at max speed in that direction (manual input
 //       ignored on that axis) until it reaches/passes its target and the target rate
 //       is below the limit again. The other axis keeps tracking its own target.
 //     FALLBACK: fit dev > MAX_DEV_DEG (e.g. plane turning) -> orbit dropped,
-//       simple integrator continues with the last speed, anchor A moved to the
+//       simple integrator continues from the orbit command before manual,
+//       anchor A moved to the
 //       failed midpoint; the next accepted fit returns to orbit steering
 //
 //   HORIZON STOP: orbit prediction or mount below alt 0
@@ -219,12 +220,17 @@ public:
             // An axis in catch-up runs at max speed: manual input ignored on that axis.
             if (catchDir[0] != 0) manualXNorm = 0.0f;
             if (catchDir[1] != 0) manualYNorm = 0.0f;
+
+            // While a speed hold is active, fits are blocked, so do not let the
+            // manual offset grow without a fit to absorb/re-reference it.
+            if (speedHold) manualXNorm = manualYNorm = 0.0f;
+
             float inv = (maxSlewSpeedRad > 0.0f) ? 1.0f / maxSlewSpeedRad : 0.0f;
             targetXNorm =  axCmd[0] * inv + manualXNorm;
             targetYNorm = -axCmd[1] * inv + manualYNorm;
 
             // Manual corrections move the reference too, so the PI does not pull them back.
-            // Reset to 0 when a new orbit is accepted.
+            // Re-referenced when a new orbit is accepted so the target stays continuous.
             manualOffset[0] +=  manualXNorm * maxSlewSpeedRad * dt;
             manualOffset[1] += -manualYNorm * maxSlewSpeedRad * dt;
         } else
@@ -250,11 +256,10 @@ public:
         }
 
         #if SATELLITE_ORBIT_ENABLE == 1
-        // Speed limit (simple mode): commanded speed (before clamping) at the limit on any axis.
+        // Speed limit (simple mode): commanded speed (before clamping) at max on any axis.
         // Sticky until the next control step evaluates it. Orbit mode uses the catch-up state.
         if (!steering &&
-            (fabsf(targetXNorm) >= SATELLITE_ORBIT_SPEED_LIMIT_FRACTION ||
-             fabsf(targetYNorm) >= SATELLITE_ORBIT_SPEED_LIMIT_FRACTION)) mountAtLimit = true;
+            (fabsf(targetXNorm) >= 1.0f || fabsf(targetYNorm) >= 1.0f)) mountAtLimit = true;
         axClamped[0] = fabsf(targetXNorm) > 1.0f;   // per-axis anti-windup
         axClamped[1] = fabsf(targetYNorm) > 1.0f;
         #endif
@@ -342,7 +347,8 @@ public:
             equatorial = (mountType == GEM || mountType == FORK);
             cachedPos = readPosition();
             referenceAxis2 = cachedPos.a2;                 // record current axis2 angle
-            referenceCos2 = fabsf(cosf(referenceAxis2));
+            float c2 = fabsf(cosf(referenceAxis2));
+            referenceCos2 = (c2 > MIN_COS2) ? c2 : MIN_COS2;
             cachedCos2 = referenceCos2;
             lastOutXNorm = trackingRateX;
             lastOutYNorm = trackingRateY;
@@ -352,7 +358,7 @@ public:
             sessionStartMillis = millis();
             trajectorySampleCount = 0;
             trajectoryRingIndex = 0;
-            lastSampleMs = sessionStartMillis - SATELLITE_ORBIT_SAMPLE_INTERVAL_MS; // sample immediately
+            lastSampleMs = sessionStartMillis - SATELLITE_ORBIT_FIT_INTERVAL_MS; // sample immediately
             lastFitMs = sessionStartMillis;
             orbitModel.reset();
             candidateModel.reset();
@@ -476,7 +482,7 @@ private:
     // cos(axis2) correction and PI)
     Coordinate cachedPos;
     float cachedCos2 = 1.0f;
-    float lastOutXNorm = 0.0f;     // last normalized output (for fallback to simple mode)
+    float lastOutXNorm = 0.0f;     // last normalized output (stats/debug)
     float lastOutYNorm = 0.0f;
 
     // =====================================================================
@@ -485,7 +491,7 @@ private:
     // Mount position with alt/az (.a/.z) AND HA/Dec (.h/.d) filled on every mount type.
     //   ALTAZ: getPosition() (CR_MOUNT_EQU) converts horToEqu -> h/d also valid.
     //   eq + TOPOCENTRIC: the refraction step (equToHor, refrac, horToEqu) leaves
-    //   a/z filled (refracted, matching h/d) at no extra cost.
+    //   a/z filled at no extra cost.
     //   eq + OBSERVED_PLACE: no refraction step -> request the horizon coordinates.
     Coordinate readPosition() const {
         #if MOUNT_COORDS == OBSERVED_PLACE
@@ -498,7 +504,7 @@ private:
     bool controlStep(float maxSlewSpeedRad, bool orbitSteerAllowed) {
         cachedPos = readPosition();                    // the only getPosition per control step
         float c2 = fabsf(cosf(cachedPos.a2));
-        cachedCos2 = (c2 > 0.01f) ? c2 : 0.01f;        // avoid division by ~0 near the pole
+        cachedCos2 = (c2 > MIN_COS2) ? c2 : MIN_COS2;  // avoid division by ~0 near the pole
 
         #if SATELLITE_ORBIT_ENABLE == 1
         uint32_t now = millis();
@@ -530,16 +536,16 @@ private:
         mountAtLimit = false;                          // re-armed for the next ticks
 
         // Sampling and orbit fit (may accept a new orbit -> manual offset reset).
-        // Also sample right before a fit, so the newest sample (the point the new orbit
-        // passes through) is the current position and recent manual corrections are kept.
-        if (now - lastSampleMs >= SATELLITE_ORBIT_SAMPLE_INTERVAL_MS || fitDue(now))
+        // Samples use the fit cadence; the fit-due test also forces a fresh sample before
+        // the fit, so the newest sample is the current position. One sample per tick.
+        if (now - lastSampleMs >= SATELLITE_ORBIT_FIT_INTERVAL_MS || fitDue(now))
             sampleTrajectory(now);
         updateOrbitFit(now);
 
         // Mode selection: orbit steering as soon as a valid orbit exists (ALTAZ only).
         // A rejected fit resets the orbit (predValid false) -> simple integrator.
         bool wantSteer = SATELLITE_ORBIT_STEER_ENABLE == 1 && orbitSteerAllowed && predValid;
-        if (wantSteer != steering) switchMode(wantSteer, tNow);
+        if (wantSteer != steering) switchMode(wantSteer, tNow, maxSlewSpeedRad);
 
         if (steering) piStep(maxSlewSpeedRad, now);
 
@@ -595,11 +601,9 @@ private:
 
     // Ring buffer, oldest overwritten when full. Sized for the oldest sample a fit can
     // still use: anchor A window centre is at most MAX_BASELINE_S before now
-    // (window start: MAX_BASELINE_S + ANCHOR_A_WINDOW_S/2). Samples per second: the regular
-    // samples (SAMPLE_INTERVAL_MS) + one extra sample right before each fit
-    // (FIT_INTERVAL_MS). Rounded up to whole seconds + margin.
+    // (window start: MAX_BASELINE_S + ANCHOR_A_WINDOW_S/2).
+    // Samples use the fit cadence; fit-forced samples use the same cadence.
     static constexpr size_t TRAJECTORY_SAMPLES_PER_S =
-        (1000UL + SATELLITE_ORBIT_SAMPLE_INTERVAL_MS - 1) / SATELLITE_ORBIT_SAMPLE_INTERVAL_MS +
         (1000UL + SATELLITE_ORBIT_FIT_INTERVAL_MS - 1) / SATELLITE_ORBIT_FIT_INTERVAL_MS;
     static constexpr size_t TRAJECTORY_MAX_SAMPLES =
         (SATELLITE_ORBIT_MAX_BASELINE_S + SATELLITE_ORBIT_ANCHOR_A_WINDOW_S) * TRAJECTORY_SAMPLES_PER_S + 4;
@@ -610,18 +614,20 @@ private:
     uint32_t sessionStartMillis = 0;
 
     // Anchor A window buffer (heap block, not on the task stack).
-    // +1 per sample taken right before a fit (max one extra per second).
+    // Samples use the fit cadence; margin covers window edges.
     static constexpr size_t ANCHOR_A_MAX_SAMPLES =
-        (SATELLITE_ORBIT_ANCHOR_A_WINDOW_S * 1000UL) / SATELLITE_ORBIT_SAMPLE_INTERVAL_MS +
-        SATELLITE_ORBIT_ANCHOR_A_WINDOW_S + 2;
+        (SATELLITE_ORBIT_ANCHOR_A_WINDOW_S * 1000UL + SATELLITE_ORBIT_FIT_INTERVAL_MS - 1) /
+            SATELLITE_ORBIT_FIT_INTERVAL_MS + 4;
     OrbitSample* anchorAWindow = nullptr;   // ANCHOR_A_MAX_SAMPLES entries in the heap block
-    OrbitSample anchorB;                 // newest raw sample ("now")
+    OrbitSample anchorB;                 // fit anchor B (real or partial, at "now")
     OrbitSample midSample;               // quality check sample halfway between A and B
 
     static_assert(SATELLITE_ORBIT_MAX_BASELINE_S > SATELLITE_ORBIT_MIN_BASELINE_S,
                   "SATELLITE_ORBIT_MAX_BASELINE_S must be larger than SATELLITE_ORBIT_MIN_BASELINE_S");
     static_assert(SATELLITE_ORBIT_ANCHOR_A_WINDOW_S >= 2,
                   "SATELLITE_ORBIT_ANCHOR_A_WINDOW_S must be at least 2 s");
+    static_assert(SATELLITE_ORBIT_PARTIAL_B_ALPHA >= 0.0f && SATELLITE_ORBIT_PARTIAL_B_ALPHA <= 1.0f,
+                  "SATELLITE_ORBIT_PARTIAL_B_ALPHA must be 0.0 .. 1.0");
 
     SatelliteOrbitModel orbitModel;      // last accepted fit (kept when a new fit fails)
     SatelliteOrbitModel candidateModel;  // scratch model for the current fit attempt
@@ -636,7 +642,7 @@ private:
         bool  hasClosestInfo = false;        // true once there is a valid closest pass
     #endif
 
-    // Sample the current alt/az (caller checks SATELLITE_ORBIT_SAMPLE_INTERVAL_MS)
+    // Sample the current alt/az (caller checks SATELLITE_ORBIT_FIT_INTERVAL_MS)
     void sampleTrajectory(uint32_t now) {
         lastSampleMs = now;
 
@@ -754,21 +760,22 @@ private:
     // Orbit fitting
     // =====================================================================
     // True if updateOrbitFit() will attempt a fit at time 'now'
-    // (also used to take a fresh sample right before the fit = anchor B)
+    // (also used to take a fresh real sample right before the fit)
     bool fitDue(uint32_t now) const {
         return (now - sessionStartMillis) >=
                    (SATELLITE_ORBIT_DISCARD_START_S + SATELLITE_ORBIT_MIN_BASELINE_S) * 1000UL &&
                (now - lastFitMs) >= SATELLITE_ORBIT_FIT_INTERVAL_MS;
     }
 
-    // Periodic two-point orbit fit (anchor A smoothed, anchor B = newest raw sample).
+    // Periodic two-point orbit fit (anchor A smoothed, anchor B = newest raw sample,
+    // optionally blended PARTIAL_B_ALPHA toward the running orbit prediction).
     //   - hold (keep last orbit): speed limit active, newest sample 'limited',
     //     or newest sample below MIN_ANCHOR_ALT_DEG
     //   - quality: orbit vs. the stored sample halfway between A and B,
     //     > MAX_DEV_DEG -> orbit dropped (simple integrator), anchor A moved forward
     //   - failed fit (no root etc.): last orbit kept
-    //   - accepted: orbit passes through the current mount position -> manual offset
-    //     reset without jump, fallback cleared
+    //   - accepted: orbit passes through partial B; manual offset is re-referenced so
+    //     the target stays continuous; fallback cleared
     void updateOrbitFit(uint32_t now) {
         if (!fitDue(now)) return;
         lastFitMs = now;
@@ -789,7 +796,29 @@ private:
 
         size_t nA = selectAnchorA(newest.timeMs);
         if (nA < 3) return;                           // no usable anchor A yet
-        copySample(newestIdx, anchorB);
+
+        // Anchor B: the real newest mount sample, optionally moved only part of the
+        // way toward the running orbit's prediction at this time. The fit still uses
+        // the real sample time, so B remains a coherent observation point.
+        OrbitSample realB;
+        copySample(newestIdx, realB);
+        anchorB = realB;
+
+        bool haveOldOrbit = orbitModel.isValid() && predValid;
+        if (haveOldOrbit) {
+            float oldAlt, oldAz;
+            if (orbitModel.predict(realB.t, oldAlt, oldAz)) {
+                const float alpha = SATELLITE_ORBIT_PARTIAL_B_ALPHA;
+                float azDelta = wrapPi(realB.az - oldAz);
+                anchorB.t   = realB.t;
+                anchorB.alt = oldAlt + alpha * (realB.alt - oldAlt);
+                anchorB.az  = wrapPi(oldAz + alpha * azDelta);
+                float ca = cosf(anchorB.alt);
+                anchorB.dx = ca * sinf(anchorB.az);
+                anchorB.dy = ca * cosf(anchorB.az);
+                anchorB.dz = sinf(anchorB.alt);
+            }
+        }
 
         // Quality check sample: halfway between anchor A centre and B
         float tA  = 0.5f * (anchorAWindow[0].t + anchorAWindow[nA - 1].t);
@@ -822,12 +851,32 @@ private:
         }
 
         if (ok) {
-            orbitModel = candidateModel;
-            // New orbit passes through the current mount position (anchor B, sampled this
-            // control step) -> manual corrections are contained, error is ~0 now.
-            // axErr was computed from the old orbit + offset: clear it for this
-            // step's PI instead of a second predict().
-            for (int i = 0; i < 2; i++) manualOffset[i] = axErr[i] = 0.0f;
+            if (!haveOldOrbit) {
+                // First usable orbit: start clean, as before.
+                orbitModel = candidateModel;
+                for (int i = 0; i < 2; i++) manualOffset[i] = axErr[i] = 0.0f;
+            } else if (SATELLITE_ORBIT_PARTIAL_B_ALPHA >= 1.0f) {
+                // alpha = 1.0 uses raw newest sample: fit through the current
+                // mount position and clear the offset/error for this step.
+                orbitModel = candidateModel;
+                for (int i = 0; i < 2; i++) manualOffset[i] = axErr[i] = 0.0f;
+            } else {
+                // The new orbit passes through the partial B. Re-reference the manual
+                // offset so the applied target is unchanged at this control step.
+                // axErr and axInteg stay valid because the target did not move.
+                float oldTarget0 = wrapPi(axTarget[0] + manualOffset[0]);
+                float oldTarget1 = axTarget[1] + manualOffset[1];
+
+                OrbitAxisFrame f = equatorial ? OrbitAxisFrame::EQUATORIAL
+                                              : OrbitAxisFrame::ALTAZ;
+                float candAlt, candAx1, candAx2;
+                if (candidateModel.predictAxes(tNow, f, candAlt, candAx1, candAx2)) {
+                    manualOffset[0] = wrapPi(oldTarget0 - candAx1);
+                    manualOffset[1] = oldTarget1 - candAx2;
+                    orbitModel = candidateModel;
+                }
+                (void)candAlt;
+            }
         }
 
         #if SATELLITE_ORBIT_DEBUG == 1
@@ -837,7 +886,7 @@ private:
 
     // =====================================================================
     // Speed limit hold
-    //   Trigger MOUNT (simple mode): commanded speed >= SPEED_LIMIT_FRACTION of max on any axis
+    //   Trigger MOUNT (simple mode): commanded speed >= max slew speed on any axis
     //   Trigger CATCHUP (orbit mode): any axis in catch-up (see updateCatchup())
     //   Hold: no orbit updates, samples flagged 'limited' (excluded from fits).
     //   Release: no trigger for SPEED_RELEASE_S.
@@ -890,6 +939,7 @@ private:
     float axInteg[2]  = {0, 0};       // rad/s, I term
     float axCmd[2]    = {0, 0};       // rad/s, commanded axis rate (ff + PI or catch-up)
     float manualOffset[2] = {0, 0};   // rad
+    static constexpr float MIN_COS2 = 0.01f;   // clamp for reference/cached cos(axis2)
     bool  axClamped[2] = {false, false};   // last output of the axis hit the clamp (anti-windup)
     int8_t catchDir[2] = {0, 0};      // 0 = tracking, +1/-1 = catch-up at max speed
     uint32_t lastPiMs = 0;
@@ -946,12 +996,12 @@ private:
     }
 
     // Per-axis catch-up state (orbit mode). Uses only cached values.
-    //   enter: requested speed >= SPEED_LIMIT_FRACTION of max -> latch its direction
+    //   enter: requested speed >= max slew speed -> latch its direction
     //   exit : axis reached / passed its target (wrapped error crossed 0, |err| < 90 deg
     //          so a lag beyond 180 deg cannot end it) and the target rate is reachable again
     // The command only depends on catchDir, so the direction never flips during catch-up.
     void updateCatchup(float maxSlewSpeedRad, float tNow) {
-        float lim = SATELLITE_ORBIT_SPEED_LIMIT_FRACTION * maxSlewSpeedRad;
+        float lim = maxSlewSpeedRad;
         for (int i = 0; i < 2; i++) {
             if (catchDir[i] == 0) {
                 float req = requestedRate(i);
@@ -979,14 +1029,22 @@ private:
     }
 
     // Switch between simple integrator and orbit steering
-    void switchMode(bool toOrbit, float tNow) {
+    void switchMode(bool toOrbit, float tNow, float maxSlewSpeedRad) {
         steering = toOrbit;
         if (toOrbit) {
             resetSteeringState();   // PI starts on the current error
         } else {
-            // Fallback: simple integrator continues with the last commanded speed
-            trackingRateX = lastOutXNorm * cachedCos2 / referenceCos2;
-            trackingRateY = lastOutYNorm;
+            // Fallback: seed the simple baseline from the orbit command before
+            // manual input. The simple branch adds manualRate once again, so using
+            // lastOut here would count the manual correction twice.
+            if (maxSlewSpeedRad > 0.0f) {
+                const float inv = 1.0f / maxSlewSpeedRad;
+                trackingRateX = axCmd[0] * inv * cachedCos2 / referenceCos2;
+                trackingRateY = -axCmd[1] * inv;
+            } else {
+                trackingRateX = 0.0f;
+                trackingRateY = 0.0f;
+            }
         }
         #if SATELLITE_ORBIT_DEBUG == 1
         char buf[80];

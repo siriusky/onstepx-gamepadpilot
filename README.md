@@ -54,7 +54,7 @@ All options are in `GamepadPILOT_config.h`.
 **WiFi and Bluetooth Classic on the original ESP32:**
 - OnStepX WiFi, the website plugin and GamepadPILOT (incl. satellite tracking) fit on one original ESP32 at the same time, but RAM is tight.
 - If the build fails with a DRAM overflow, or satellite tracking reports it could not allocate its buffers:
-  turn off unused features (e.g. the website plugin) or set `SATELLITE_ORBIT_SAMPLE_INTERVAL_MS 1000`.
+  turn off unused features (e.g. the website plugin) or increase `SATELLITE_ORBIT_FIT_INTERVAL_MS` (slower fits/samples use less memory).
 - WiFi and Bluetooth Classic share the same radio, which can reduce connection stability. WiFi + gamepad worked fine in testing.
 - ⚠️ **Website plugin + GamepadPILOT on the original ESP32 is highly experimental:** watchdog resets and WiFi dropouts can occur.
   Use at your own risk. Use the website only for setup, not at the same time as other WiFi connections (OnStep App, ASCOM, INDI).
@@ -104,7 +104,7 @@ If the mount ended up outside a limit, release the sticks and D-pad to get a sho
 
 ### Satellite tracking
 
-1. Follow the satellite with the stick (ideally once it's above ~15°).
+1. Follow the satellite with the stick (ideally once it's above ~10°).
 2. Keep following and hold the **left trigger** for 2.5 s.
 3. Release. The mount now tracks on its own.
 4. Correct gently with the stick if needed. Press the trigger again to stop.  
