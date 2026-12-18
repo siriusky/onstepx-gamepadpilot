@@ -60,7 +60,7 @@ times the elapsed time. Only one range satisfies this.
 
 ### ANCHOR B (now, partial)
 - A fresh real sample is taken right before each fit.
-- The fit uses a B moved `PARTIAL_B_ALPHA` (default 0.10) from the running orbit
+- The fit uses a B moved `PARTIAL_B_ALPHA` from the running orbit
   prediction at that time toward the real sample.
   `1.0` means the new fit uses the unchanged real sample.
 - The fit still uses the real sample time. After an accepted fit, `manualOffset`
