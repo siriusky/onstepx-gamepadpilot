@@ -59,8 +59,8 @@
 #endif
 
 // Partial anchor B: each new fit uses a B that is this fraction of the way from the
-// running orbit's prediction at "now" toward the newest mount sample.  1.0 = old
-// behaviour (fit through the raw newest sample); 0.1 = smooth follow.
+// running orbit's prediction at "now" toward the newest mount sample.  
+// 1.0 = fit through raw new sample; 0.1 = smoothed orbit adjustment
 #ifndef SATELLITE_ORBIT_PARTIAL_B_ALPHA
 #define SATELLITE_ORBIT_PARTIAL_B_ALPHA 0.10f
 #endif
@@ -125,7 +125,7 @@
 //     anchor A: quadratic smoothing over ANCHOR_A_WINDOW_S, first clean window
 //               >= DISCARD_START_S and >= MIN_ANCHOR_ALT_DEG, max MAX_BASELINE_S old
 //     anchor B: newest raw mount sample, moved only PARTIAL_B_ALPHA of the way
-//               toward the running orbit prediction at now (1.0 = old raw-B behavior)
+//               toward the running orbit prediction at now
 //     arc A->B must match Kepler speed -> orbit, passes exactly through B
 //       manualOffset is re-referenced so the applied target stays continuous
 //     first orbit: A centre + MIN_BASELINE_S (default ~t = 18 s)
@@ -856,7 +856,7 @@ private:
                 orbitModel = candidateModel;
                 for (int i = 0; i < 2; i++) manualOffset[i] = axErr[i] = 0.0f;
             } else if (SATELLITE_ORBIT_PARTIAL_B_ALPHA >= 1.0f) {
-                // alpha = 1.0 is the old full-B behaviour: fit through the current
+                // alpha = 1.0 uses raw newest sample: fit through the current
                 // mount position and clear the offset/error for this step.
                 orbitModel = candidateModel;
                 for (int i = 0; i < 2; i++) manualOffset[i] = axErr[i] = 0.0f;
