@@ -191,7 +191,7 @@ out &= cmd + \text{manual stick} \times \mathrm{MANUAL\_GAIN}
 - Manual corrections are integrated into `manualOffset`, so the PI does not pull
   them back. Because the next accepted orbit passes through the partial anchor B,
   `manualOffset` is re-referenced after the fit so the applied target stays
-  continuous. It is not reset to zero unless `PARTIAL_B_ALPHA = 1.0` (old behaviour).
+  continuous. It is not reset to zero unless `PARTIAL_B_ALPHA = 1.0`.
 - Switching to orbit mode resets the PI state (starts on the current error).
 
 ## TIMELINE (defaults)
