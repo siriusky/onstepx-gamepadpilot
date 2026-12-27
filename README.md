@@ -44,7 +44,7 @@ All options are in `GamepadPILOT_config.h`.
 | Controller hardware | ESP32-based OnStepX controllers |
 | Mount types | ALTAZM, GEM, FORK (ALTALT planned) |
 | Gamepads | Anything [Bluepad32 supports](https://bluepad32.readthedocs.io/en/latest/supported_gamepads/). Button numbers may need adjusting in the config (`RAW_DEBUG_MODE` shows raw values) |
-| OnStepX | min. 10.29b, last tested on 10.29c |
+| OnStepX | min. 10.29b, last tested on 10.30d |
 
 **Bluetooth:** 
 - Bluepad32 works with both BLE and BT Classic Gamepads
@@ -149,7 +149,7 @@ Interface reference (every OnStepX call, LX200 command and where it is used):
 
 Ideas, features and testing are my own. Large parts of the code text were written with the help of AI models, step by step with precise prompts. Every change was checked by me and tested on hardware. The orbit model was developed with extended help from Claude.
 
-Models used: Gemini 2.5 – 3.1 Flash, Mistral Medium 3.5, DeepSeek-V4-Pro, DeepSeek-V4.1-Flash-1017, Claude Opus 5.5.
+Models used: Gemini 2.5 – 3.1 Flash, Mistral Medium 3.5, DeepSeek-V4-Pro, Claude Opus 5.5, DeepSeek-V4.1-Flash
 
 ## Contributing
 
