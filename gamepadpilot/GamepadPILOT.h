@@ -23,7 +23,7 @@
 #define GP_NAME_STR                "GamepadPILOT"
 
 // Check OnStepX version and throw error if not supported. 
-// GamepadPILOT needs Bug fix from 10.29b, otherwise fails without error.
+// GamepadPILOT needs Bug fix from 10.29b, otherwise can fail to stop without error.
 #if defined(FirmwareVersionMajor) && defined(FirmwareVersionMinor) && defined(FirmwareVersionPatch)
   constexpr bool fwAtLeast10_29b =
       (FirmwareVersionMajor > 10) ||
