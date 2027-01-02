@@ -24,16 +24,17 @@ Plugin files: `GP_functions.cpp` = `GamepadPILOT_functions.cpp`,
 
 | Call | Where | Notes |
 |---|---|---|
-| `autoSlew(Direction, float)` | sendSlewCommands | rad/s; `0.0f` is used as stop, `autoSlewStop()` is not threadsafe it seems |
-| `setSlewAccelerationRate(float)` | init, maybeEnableHighAcceleration, checkCleanupAndPerform | |
-| `isSlewing()` | checkCleanupAndPerform, handleAxisStateDebug | |
+| `autoSlew(Direction, float)` | sendSlewCommands | rad/s; `0.0f` is used as stop |
+| `autoSlewStop()`, `autoSlewAbort()` | not used | not threadsafe |
+| `setSlewAccelerationRate(float)` | init, maybeEnableHighAcceleration, restoreAccelerationWhenIdle | |
+| `isSlewing()` | restoreAccelerationWhenIdle, sendSlewCommands, handleAxisStateDebug | |
 | `getFrequency()` | handleAxisStateDebug | debug only |
 
 ## Limits
 
 | Call | Where | Notes |
 |---|---|---|
-| `limits.isError()` | applyLimits, checkCleanupAndPerform | i cant be bothered writing and checking every specific limit for every mount type |
+| `limits.isError()` | applyLimits, handleAxisStateDebug | i cant be bothered writing and checking every specific limit for every mount type |
 | `isEnabled()`, `isBelowHorizon()`, `isAboveOverhead()`, `isPastMeridianE/W()`, `isPastAxis1Min/Max()` | handleAxisStateDebug | debug only |
 
 ## Park
@@ -60,7 +61,7 @@ Plugin files: `GP_functions.cpp` = `GamepadPILOT_functions.cpp`,
 
 | Call | Where | Notes |
 |---|---|---|
-| `transmit()` | checkCleanupAndPerform, handleButtonEvents | asynchronous; shared reply buffer |
+| `transmit()` | sendSlewCommands, handleButtonEvents | asynchronous; shared reply buffer |
 
 ## LX200 commands
 
@@ -69,7 +70,7 @@ Plugin files: `GP_functions.cpp` = `GamepadPILOT_functions.cpp`,
 | `:GX97#` | `src/telescope/mount/goto/Goto.command.cpp` | current step rate; plugin uses it as max slew speed |
 | `:SC` / `:SL` | `src/telescope/mount/site/Site.command.cpp` | `USE_DATETIME_OVERRIDE`, set date and time|
 | `:Te#` / `:Td#` | `src/telescope/mount/Mount.command.cpp` | tracking on/off |
-| `:Qe#` / `:Qn#` | `src/telescope/mount/guide/Guide.command.cpp` | axis stops, slew-flag cleanup after autoSlew(0) |
+| `:Qe#` / `:Qn#` | `src/telescope/mount/guide/Guide.command.cpp` | axis stops, clears the slew flags on a full stop |
 | `:hP#` / `:hR#` | `src/telescope/mount/park/Park.command.cpp` | park / unpark |
 | custom | `CUSTOM_COMMANDS` in `GamepadPILOT_config.h`, handleButtonEvents | sent via `SERIAL_LOCAL` |
 
@@ -86,9 +87,8 @@ Plugin files: `GP_functions.cpp` = `GamepadPILOT_functions.cpp`,
 - Acceleration handling: Plugin sets acceleration to 10.0 rad/s^2 in
   `maybeEnableHighAcceleration()` to calculate its own acceleration  
   (otherwise Onstepx does not apply acceleration when slowing down)
-- TODO `:Qe#`/`:Qn#` slew flag cleanup is a workaround: the axis
-  state machine stays in a slew after `autoSlew(dir, 0.0f)`.  
-  Need to test why autoSlewStop() does not run from inside plugin.
+- `autoSlewStop()`/`autoSlewAbort()` are not threadsafe, so `sendSlewCommands()`
+  stops with `autoSlew(dir, 0.0f)`; `:Qe#`/`:Qn#` clear the slew flags on a full stop.
 - TODO ALTALT mount support (might still partially work rn)
 
 
